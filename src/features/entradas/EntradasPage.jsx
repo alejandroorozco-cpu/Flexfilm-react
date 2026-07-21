@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { CardBox, SectionTitle, CountBadge, LoadButton, Modal, useToast } from '../../shared/components/ui.jsx';
 import { useCacheStatus } from '../../core/cache/CacheStatusContext.jsx';
 import { compressImage } from '../../shared/utils/image.js';
@@ -7,8 +8,10 @@ import { buildLabelPDFs, openBase64PDF } from '../../shared/utils/pdf/labels.js'
 import { buscarUbicacionPorCodigo } from '../../core/cache/clientCache.js';
 import { fetchPO, saveEntrada, fetchElaboradoPor } from './entradas.api.js';
 import EntradaCard from './components/EntradaCard.jsx';
-export default function EntradasPage({ registerSearch }) {
+
+export default function EntradasPage() {
   const toast = useToast();
+  const location = useLocation();
   const { users, setUsers, preloadEntradas } = useCacheStatus();
   const [po, setPo] = useState(''); const [factura, setFactura] = useState(''); const [fechaFactura, setFechaFactura] = useState(todayISO());
   const [gateEntry, setGateEntry] = useState(''); const [gin, setGin] = useState(''); const [elaboradoPor, setElaboradoPor] = useState('');
@@ -16,10 +19,14 @@ export default function EntradasPage({ registerSearch }) {
   const [items, setItems] = useState([]); const [selected, setSelected] = useState({}); const [photos, setPhotos] = useState({});
   const [sortAsc, setSortAsc] = useState(true); const [busySave, setBusySave] = useState(false); const [pdfs, setPdfs] = useState(null);
   const camIdx = useRef(-1); const camInput = useRef(null);
+
   useEffect(() => { if (!users.length) fetchElaboradoPor().then(setUsers).catch(() => {}); }, [users.length, setUsers]);
-  async function searchPO() {
-    if (!po.trim()) return toast('Ingrese número de PO','error');
-    try { const res = await fetchPO(po.trim(), users);
+
+  async function searchPO(poOverride) {
+    const q = (poOverride ?? po).trim();
+    if (!q) return toast('Ingrese número de PO','error');
+    try {
+      const res = await fetchPO(q, users);
       setItems(res.items.map(it => ({ ...it, imprimir:'SENCILLA', copies:1, ubicacion:it.ubicacion||buscarUbicacionPorCodigo(it.code)||'' })));
       setSelected(Object.fromEntries(res.items.map((_, i) => [i, true])));
       setBuyer(res.buyer); setSupplier(res.supplier); setCurrency(res.currency||'MXN'); setPhotos({});
@@ -27,7 +34,10 @@ export default function EntradasPage({ registerSearch }) {
       toast(`${res.items.length} items${res.fromCache?' — caché local':''}`, res.fromCache?'info':'success');
     } catch (e) { toast(e.message,'error'); }
   }
-  useEffect(() => { registerSearch(<div className="input-group"><input type="text" className="form-control uppercase-input" placeholder="Buscar PO…" value={po} onChange={e => setPo(e.target.value)} onKeyPress={e => e.key==='Enter' && searchPO()} style={{ borderRadius:'10px 0 0 10px' }} /><button className="btn btn-primary" onClick={searchPO} style={{ borderRadius:'0 10px 10px 0' }}><i className="fas fa-search"></i></button></div>); return () => registerSearch(null); }, [po]);
+
+  // El buscador de la topbar navega con state; aquí lo recibimos y buscamos UNA sola vez.
+  useEffect(() => { if (location.state?.target !== '/registro') return; const p = location.state?.po; if (p) { setPo(p); searchPO(p); } }, [location.state]);
+
   const toggle = (i, v) => setSelected(s => ({ ...s, [i]: v }));
   const selAll = (v) => setSelected(Object.fromEntries(items.map((_, i) => [i, v])));
   const change = (i, k, v) => setItems(prev => prev.map((it, idx) => { if (idx !== i) return it; if (k === 'qty') { const max = it.originalQty||0; if (Number(v) > max) { toast(`Máximo: ${max}`,'error'); v = max; } } if (k === 'ubicacion') v = upper(v); return { ...it, [k]: v }; }));
@@ -40,6 +50,7 @@ export default function EntradasPage({ registerSearch }) {
   async function save() { const rows = getSel(); if (!rows) return; setBusySave(true); try { const res = await saveEntrada(rows, po, buyer, supplier); toast(res.message); preloadEntradas(); if (res.dataToPrint?.length) { setPdfs(await buildLabelPDFs(res.dataToPrint)); reset(); } else reset(); } catch (e) { toast(e.message,'error'); } finally { setBusySave(false); } }
   async function printLabels() { const rows = getSel(); if (!rows) return; const toPrint = rows.filter(r => r.imprimir !== 'NO'); if (!toPrint.length) return toast('Sin items para imprimir','error'); setPdfs(await buildLabelPDFs(toPrint)); }
   function reset() { setPo(''); setFactura(''); setGateEntry(''); setGin(''); setElaboradoPor(''); setBuyer(''); setSupplier(''); setComentarios(''); setItems([]); setSelected({}); setPhotos({}); setCurrency('MXN'); }
+
   return (
     <div className="view">
       <input type="file" ref={camInput} accept="image/*" capture="environment" style={{ display:'none' }} onChange={onCam} />

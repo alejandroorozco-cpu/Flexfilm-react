@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { CardBox, SectionTitle, CountBadge, LoadButton, Modal, PhotoZone, useToast } from '../../shared/components/ui.jsx';
 import { useCacheStatus } from '../../core/cache/CacheStatusContext.jsx';
 import { compressImage } from '../../shared/utils/image.js';
@@ -7,8 +8,10 @@ import { updateEntradasCacheLocal, deleteEntradasCacheLocal } from '../../core/c
 import { buildLabelPDFs, openBase64PDF } from '../../shared/utils/pdf/labels.js';
 import { consultar, actualizar, eliminar } from './consulta.api.js';
 const COLS = [['0','FECHA'],['1','PR'],['2','PO'],['3','SUPPLIER'],['4','FACTURA'],['6','CODE'],['7','DESCRIPTION'],['10','GATE ENTRY'],['11','GIN'],['12','BUYER'],['13','USER'],['14','LOCATION'],['16','ELABORADO POR']];
-export default function ConsultaPage({ registerSearch }) {
+
+export default function ConsultaPage() {
   const toast = useToast();
+  const location = useLocation();
   const { users, setUsers } = useCacheStatus();
   const [col, setCol] = useState(''); const [term, setTerm] = useState('');
   const [headers, setHeaders] = useState([]); const [rows, setRows] = useState([]);
@@ -16,17 +19,24 @@ export default function ConsultaPage({ registerSearch }) {
   const [edit, setEdit] = useState(null); const [del, setDel] = useState(null);
   const [reimpr, setReimpr] = useState(false); const [pdfs, setPdfs] = useState(null);
   const editCam = useRef(null);
-  async function run() {
-    if (!col) return toast('Selecciona una columna','error');
-    if (!term.trim()) return toast('Ingresa un valor','error');
+
+  async function run(termOv, colOv) {
+    const c = (colOv !== undefined ? colOv : col);
+    const t = (termOv !== undefined ? termOv : term).toString().trim();
+    if (!c) return toast('Selecciona una columna','error');
+    if (!t) return toast('Ingresa un valor','error');
     setBusy(true);
-    try { const { local, server } = await consultar(term.trim(), col);
+    try {
+      const { local, server } = await consultar(t, c);
       if (local) { setHeaders(local.headers); setRows(local.rows); toast(`${local.rows.length} resultado(s) — caché local`,'info'); }
       const res = await server;
       if (res?.success) { if (res.elaboradoPorOpciones) setUsers(res.elaboradoPorOpciones); setHeaders(res.headers); setRows(res.items); if (!local) toast(`${res.items.length} resultado(s)`); }
     } catch (e) { toast(e.message,'error'); } finally { setBusy(false); }
   }
-  useEffect(() => { registerSearch(<div className="input-group"><input className="form-control uppercase-input" placeholder="Buscar en historial…" value={term} onChange={e => setTerm(e.target.value)} onKeyPress={e => e.key==='Enter' && run()} style={{ borderRadius:'10px 0 0 10px' }} /><button className="btn btn-secondary" onClick={run} style={{ borderRadius:'0 10px 10px 0' }}><i className="fas fa-search"></i></button></div>); return () => registerSearch(null); }, [term, col]);
+
+  // Buscador de la topbar: recibimos el término por state y buscamos una sola vez.
+  useEffect(() => { if (location.state?.target !== '/consulta') return; const t = location.state?.term; if (t) { setTerm(t); run(t, undefined); } }, [location.state]);
+
   const toggle = (i, v) => setSel(s => ({ ...s, [i]: v }));
   const selAll = (v) => setSel(Object.fromEntries(rows.map((_, i) => [i, v])));
   const selIdx = () => rows.map((_, i) => i).filter(i => sel[i]);
@@ -37,6 +47,7 @@ export default function ConsultaPage({ registerSearch }) {
   async function confirmDel() { setBusy(true); try { const res = await eliminar(del.eid); if (res.success) { toast(res.message); deleteEntradasCacheLocal(del.eid); setRows(prev => prev.filter((_, idx) => idx !== del.i)); setDel(null); } else toast(res.error,'error'); } catch (e) { toast(e.message,'error'); } finally { setBusy(false); } }
   async function delSel() { const idxs = selIdx(); if (!idxs.length) return toast('Selecciona al menos 1','error'); if (!confirm(`¿Eliminar ${idxs.length} registro(s)?`)) return; setBusy(true); let ok = 0; for (const i of idxs) { const eid = rows[i]?.[18]; if (!eid) continue; try { const r = await eliminar(eid); if (r.success) { ok++; deleteEntradasCacheLocal(eid); } } catch (e) {} } const set = new Set(idxs.filter(i => rows[i]?.[18])); setRows(prev => prev.filter((_, i) => !set.has(i))); setSel({}); toast(`✅ ${ok} eliminado(s)`); setBusy(false); }
   async function reimprimir(tipo) { setReimpr(false); const idxs = selIdx(); if (!idxs.length) return; const items = idxs.map(i => { const r = rows[i]||[]; return { code:r[6]||'', description:r[7]||'', qty:r[8]||'', ubicacion:r[14]||'', location:r[14]||'', user:r[13]||'', factura:r[4]||'', po:r[2]||'', gin:r[11]||'', elaboradoPor:r[16]||'', fechaFactura:r[0]||'', imprimir:tipo, copies:1 }; }); setPdfs(await buildLabelPDFs(items)); }
+
   return (
     <div className="view">
       <input type="file" ref={editCam} accept="image/*" capture="environment" style={{ display:'none' }} onChange={async e => { const f = e.target.files[0]; if (!f) return; const c = await compressImage(f); setEdit(prev => ({ ...prev, photo:c })); e.target.value = ''; }} />
@@ -44,7 +55,7 @@ export default function ConsultaPage({ registerSearch }) {
         <div className="row g-2">
           <div className="col-12 col-md-4"><label className="form-label">Columna</label><select className="form-select" value={col} onChange={e => setCol(e.target.value)}><option value="">Selecciona columna…</option>{COLS.map(c => <option key={c[0]} value={c[0]}>{c[1]}</option>)}</select></div>
           <div className="col-12 col-md-5"><label className="form-label">Valor</label><input className="form-control uppercase-input" placeholder="Escribe aquí…" value={term} onChange={e => setTerm(e.target.value)} onKeyPress={e => e.key==='Enter' && run()} /></div>
-          <div className="col-12 col-md-3 d-flex align-items-end"><LoadButton busy={busy} onClick={run} className="btn btn-primary w-100 fw-bold"><i className="fas fa-search me-1"></i>Buscar</LoadButton></div>
+          <div className="col-12 col-md-3 d-flex align-items-end"><LoadButton busy={busy} onClick={() => run()} className="btn btn-primary w-100 fw-bold"><i className="fas fa-search me-1"></i>Buscar</LoadButton></div>
         </div>
       </CardBox>
       <div className="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
